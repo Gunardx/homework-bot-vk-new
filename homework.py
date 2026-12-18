@@ -20,26 +20,13 @@ RETRY_PERIOD = 600
 ENDPOINT = 'https://practicum.yandex.ru/api/user_api/homework_statuses/'
 HEADERS = {'Authorization': f'OAuth {PRACTICUM_TOKEN}'}
 
-
 HOMEWORK_VERDICTS = {
     'approved': 'Работа проверена: ревьюеру всё понравилось. Ура!',
     'reviewing': 'Работа взята на проверку ревьюером.',
     'rejected': 'Работа проверена: у ревьюера есть замечания.'
 }
 
-logging.basicConfig(
-    level=logging.DEBUG,
-    filename='program.log',
-    encoding='utf-8',
-    format='%(asctime)s, %(levelname)s, %(message)s'
-)
-
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
-handler = logging.StreamHandler(sys.stdout)
-formatter = logging.Formatter('%(asctime)s, %(levelname)s, %(message)s')
-handler.setFormatter(formatter)
-logger.addHandler(handler)
 
 
 def check_tokens():
@@ -81,8 +68,10 @@ def send_message(vk, message):
             random_id=random.randint(0, 100000)
         )
         logger.debug(f'Бот отправил сообщение {message}')
-    except Exception as error:
+        return True
+    except (vk_api.VkApiError, requests.RequestException) as error:
         logger.error(f'Сбой при отправке сообщения в VK: {error}')
+        return False
 
 
 def get_api_answer(timestamp):
@@ -99,10 +88,12 @@ def get_api_answer(timestamp):
         response = requests.get(ENDPOINT, headers=HEADERS, params=payload)
     except requests.RequestException as error:
         raise ConnectionError(
-            f'Ошибка при запросе к {ENDPOINT} с параметрами {payload}: {error}'
+            f'Ошибка при запросе к {ENDPOINT} '
+            f'с параметрами (headers={HEADERS} и '
+            f'params={payload}): {error}'
         ) from error
     if response.status_code != HTTPStatus.OK:
-        raise requests.HTTPError(
+        raise RuntimeError(
             f'Ожидался статус 200, получен {response.status_code}'
         )
     return response.json()
@@ -118,19 +109,25 @@ def check_response(response):
     приведённый к типам данных Python.
     """
     if not isinstance(response, dict):
-        raise TypeError('Нужен словарь')
+        raise TypeError(
+            'В ответе API ожидается словарь, '
+            f'получен {type(response)}'
+        )
     if 'homeworks' not in response:
         raise KeyError('Отсутствует ключ homeworks')
     if 'current_date' not in response:
         raise KeyError('Отсутствует ключ current_date')
     if not isinstance(response['homeworks'], list):
-        raise TypeError('В словаре должен лежать список')
+        raise TypeError(
+            'В ответе API под ключом "homeworks" ожидается '
+            f'список, получен {type(response["homeworks"])}'
+        )
     return response['homeworks']
 
 
 def parse_status(homework):
     """
-    Обработка статуса домашки и подготавка сообщения.
+    Обработка статуса домашки и подготовка сообщения.
 
     Извлекает из информации о конкретной домашней работе статус этой работы.
     В качестве параметра функция получает только один элемент
@@ -139,7 +136,10 @@ def parse_status(homework):
     содержащую один из вердиктов словаря HOMEWORK_VERDICTS.
     """
     if not isinstance(homework, dict):
-        raise TypeError('Ожидается словарь')
+        raise TypeError(
+            'В ответе API ожидается словарь homework, '
+            f'получен {type(homework)}'
+        )
     if 'status' not in homework:
         raise KeyError('В словаре homework отсутствует ключ status')
     if 'homework_name' not in homework:
@@ -168,8 +168,6 @@ def main():
     timestamp = int(time.time())
     # Переменная для сохранения сообщения последней проверки
     last_message = None
-    # Переменная для сохранения сообщения последней ошибки
-    last_error_message = None
 
     while True:
         try:
@@ -178,20 +176,25 @@ def main():
             timestamp = response.get('current_date', timestamp)
             if homeworks:
                 message = parse_status(homework=homeworks[0])
-                if message != last_message:
-                    send_message(vk, message)
-                    last_message = message
+                if message and message != last_message:
+                    if send_message(vk, message):
+                        last_message = message
             else:
                 logger.debug('В ответе отсутствуют новые статусы')
         except Exception as error:
             message = f'Сбой в работе программы: {error}'
             logger.error(message)
-            if message != last_error_message:
-                send_message(vk, message)
-                last_error_message = message
+            if message != last_message:
+                if send_message(vk, message):
+                    last_message = message
         finally:
             time.sleep(RETRY_PERIOD)
 
 
 if __name__ == '__main__':
+    logger.setLevel(logging.DEBUG)
+    handler = logging.StreamHandler(sys.stdout)
+    formatter = logging.Formatter('%(asctime)s, %(levelname)s, %(message)s')
+    handler.setFormatter(formatter)
+    logger.addHandler(handler)
     main()
